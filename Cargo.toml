@@ -1,0 +1,17 @@
+[package]
+name = "Propagator"
+version = "0.1.0"
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "propagator"
+crate-type = ["cdylib"]
+
+[dependencies]
+GSL = "7.0.0"
+pyo3 = "0.29.0"
+rayon = "1.12.0"
+chrono = "0.4"
+three-d = { version = "0.19", features = ["window", "egui-gui"] }
+three-d-asset = { version = "0.10", features = ["jpeg", "png"] }
