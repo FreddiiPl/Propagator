@@ -1,5 +1,6 @@
 import propagator.constellation as c
-
+from time import perf_counter
+import numpy as np
 
 if __name__=="__main__":
     nr_sats = [7_200, 4_800, 3_000]
@@ -8,6 +9,8 @@ if __name__=="__main__":
     sma = [550.0, 1150.0, 2000.0]
     phasing = [17.0, 11.0, 7.0]
     
+    tmax = 20000
+    dt   = 1
     
     const = c.from_multiple_shells(
         nr_sats=nr_sats,
@@ -17,5 +20,14 @@ if __name__=="__main__":
         phasing=phasing,
         shell_raan_offset=True
     )
+    
+    
     const.init_states(harmonic_order=6)
-    const.render()
+    # const.render()
+    print(f"Initialized {sum(nr_sats):,} satellites!")
+    t0 = perf_counter()
+    df = const.propagate(tmax=tmax, dt=dt)
+    t1 = perf_counter()
+    print(f"propagated {tmax:.2f} s in {(t1 - t0) * 1000:.2f} ms")
+    
+    print(df)
