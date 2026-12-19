@@ -1,6 +1,6 @@
 use three_d::*;
 use crate::constellation::Constellation;
-use crate::integrators::{kepler_step};
+use crate::kepler::Kepler;
 use crate::constants::{Float, PI, R_EARTH_KM, 
     EARTH_ROT_VEL_RAD_S};
 
@@ -72,7 +72,6 @@ fn create_earth_mesh(radius_km: Float, stacks: usize, slices: usize) -> CpuMesh 
 
 
 fn is_visible(gs_eci_km: Vec3, sat_pos: [Float; 3], sin_min_el: f32) -> bool {
-    let sat = vec3(sat_pos[0] as f32, sat_pos[1] as f32, sat_pos[2] as f32);
     let sat_km = vec3(
         (sat_pos[0] / 1000.0) as f32,
         (sat_pos[1] / 1000.0) as f32,
@@ -134,7 +133,7 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
     // Get initial state
     let pos_m = match &base_constellation.pos {
         Some(pos) => pos.val.clone(),
-        None => base_constellation.compute_states().0.val,
+        None => base_constellation.compute_states().val,
     };
     let initial_pts: Vec<[Float; 3]> = pos_m;
 
@@ -173,6 +172,7 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
     // Ground station test
     let mut lat_deg: f32 = 59.33;
     let mut lon_deg: f32 = 18.07;
+    let mut min_elevation_deg: f32 = 25.0;
     let mut show_marker = false;
 
     let mut marker = Gm::new(
@@ -191,7 +191,6 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
             ..Default::default()
         },
     );
-    let min_elevation_deg: f32 = 25.0;
 
     let get_gs_eci = |lat_deg: f32, lon_deg: f32, earth_tf: &Mat4| -> Vec3 {
         let lat = lat_deg.to_radians();
@@ -279,7 +278,6 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                             is_playing = false;
                             stepped.phase.copy_from_slice(&base_constellation.phase);
                             stepped.pos = base_constellation.pos.clone();
-                            stepped.vel = base_constellation.vel.clone();
 
                             earth.set_transformation(Mat4::identity());
                             let gs_eci = get_gs_eci(lat_deg, lon_deg, &earth.transformation());
@@ -304,7 +302,24 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut lat_deg).range(-90.0..=90.0).speed(0.5).prefix("Lat: ").suffix("°"));
                         ui.add(egui::DragValue::new(&mut lon_deg).range(-180.0..=180.0).speed(0.5).prefix("Lon: ").suffix("°"));
-                        if ui.button("Spawn").clicked() {
+                        let el_changed = ui
+                            .add(
+                                egui::DragValue::new(&mut min_elevation_deg)
+                                    .range(0.0..=90.0)
+                                    .speed(0.5)
+                                    .prefix("Min El: ")
+                                    .suffix("°"),
+                            )
+                            .changed();
+                        
+                        
+
+                        let spawn_clicked = ui.button("Spawn").clicked();
+                        if spawn_clicked {
+                            show_marker = true;
+                        }
+
+                        if spawn_clicked || (show_marker && el_changed) {
                             show_marker = true;
                             let gs_eci = get_gs_eci(lat_deg, lon_deg, &earth.transformation());
                             let pts = stepped.pos.as_deref().unwrap_or(&initial_pts);
@@ -324,7 +339,10 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                     if show_marker {
                         ui.horizontal(|ui| {
 
-                            ui.label(format!("Active: {:.2}°, {:.2}°", lat_deg, lon_deg));
+                            ui.label(format!(
+                                "Active: {:.2}°, {:.2}° (El ≥ {:.1}°)",
+                                lat_deg, lon_deg, min_elevation_deg
+                            ));
                             if ui.small_button("×").clicked() {
                             show_marker = false;
                             let gs_eci = get_gs_eci(lat_deg, lon_deg, &earth.transformation());
@@ -354,8 +372,13 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
 
         let delta_min = sim_minutes - prev_minutes;
         if delta_min.abs() > 1e-6 {
-            kepler_step(&mut stepped, (delta_min * 60.0) as Float);
+            stepped.kepler_step((delta_min * 60.0) as Float, 10, true);
             let pts = stepped.pos.as_deref().unwrap();
+
+            // shell1.set_instances(&build_instances(&pts[..s1], 35.0));
+            // shell2.set_instances(&build_instances(&pts[s1..s2], 35.0));
+            // shell3.set_instances(&build_instances(&pts[s2..], 35.0));
+
             let sim_seconds = (sim_minutes * 60.0) as f32;
             let angle = Rad((EARTH_ROT_VEL_RAD_S as f32) * sim_seconds);
             earth.set_transformation(Mat4::from_angle_z(angle));
