@@ -1,11 +1,12 @@
 use pyo3::prelude::*;
 
-
 pub mod constants;
 pub mod constellation;
 pub mod graphics;
 pub mod gravity;
-pub mod integrators;
+pub mod kepler;
+pub mod state;
+pub mod buffer;
 
 /// A Python module implemented in Rust.
 #[pymodule]
@@ -17,19 +18,10 @@ mod propagator {
         #[pymodule_export]
         use crate::constellation::{
             Constellation,
-            State,
             from_multiple_shells,
             from_single_shell,
         };
     }
-
-    // #[pymodule]
-    // mod integrators {
-    //     #[pymodule_export]
-    //     use crate::integrators::{
-    //         kepler_step,
-    //     };
-    // }
 
     #[pymodule]
     mod constants {
@@ -54,3 +46,4 @@ mod propagator {
         Ok(())
     }
 }
+
