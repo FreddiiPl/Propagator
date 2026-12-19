@@ -1,23 +1,17 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use crate::constants::{Float, PI, PARALLEL_THRESHOLD, JN, EARTH_MU_SI, R_EARTH_M};
-use crate::gravity::{earth_induced_acceleration};
+use crate::constants::{Float, PI, PARALLEL_THRESHOLD, JN, R_EARTH_M};
 use crate::graphics::{constellation_snapshot};
 use rayon::prelude::*;
-use rayon::iter::FromParallelIterator;
-use std::ops::Deref;
+use crate::kepler::Kepler;
+use crate::state::State;
+use pyo3_polars::PyDataFrame;
 
 
 #[derive(FromPyObject, Clone)]
 pub enum OneOrMany<T> {
     Single(T),
     Multiple(Vec<T>),
-}
-
-#[pyclass(get_all, from_py_object)]
-#[derive(Debug, Clone)]
-pub struct State {
-    pub(crate) val: Vec<[Float; 3]>
 }
 
 #[pyclass(get_all, from_py_object)]
@@ -32,8 +26,6 @@ pub struct Constellation {
     pub(crate) ecc: Vec<Float>,
 
     pub(crate) pos: Option<State>,
-    pub(crate) vel: Option<State>,
-    pub(crate) acc: Option<State>,
 }
 
 
@@ -53,59 +45,6 @@ impl<T: Copy> OneOrMany<T> {
     }
 }
 
-impl State {
-    pub fn init(n: usize) -> Self {
-        Self {
-            val: vec![[0.0; 3]; n]
-        }
-    }
-
-    
-    pub fn to_eci(&mut self, i: usize, x: Float, y: Float, 
-        raan: Float, argp: Float, incl: Float) {
-        
-        let (sin_o, cos_o) = raan.sin_cos();
-        let (sin_w, cos_w) = argp.sin_cos();
-        let (sin_i, cos_i) = incl.sin_cos();
-
-        self.val[i][0] = (cos_o * cos_w - sin_o * sin_w * cos_i) * x
-                + (-cos_o * sin_w - sin_o * cos_w * cos_i) * y;
-        
-        self.val[i][1] = (sin_o * cos_w + cos_o * sin_w * cos_i) * x
-                + (-sin_o * sin_w + cos_o * cos_w * cos_i) * y;
-        
-        self.val[i][2] = (sin_w * sin_i) * x
-                + (cos_w * sin_i) * y;
-    }
-
-}
-
-impl Deref for State {
-    type Target = [[Float; 3]];
-
-    fn deref(&self) -> &Self::Target {
-        &self.val
-    }
-}
-
-impl FromIterator<[Float; 3]> for State {
-    fn from_iter<T: IntoIterator<Item = [Float; 3]>>(iter: T) -> Self {
-        Self {
-            val: iter.into_iter().collect(),
-        }
-    }
-}
-
-impl FromParallelIterator<[Float; 3]> for State {
-    fn from_par_iter<I>(par_iter: I) -> Self
-    where
-        I: IntoParallelIterator<Item = [Float; 3]>,
-    {
-        Self {
-            val: par_iter.into_par_iter().collect(),
-        }
-    }
-}
 
 #[pymethods]
 impl Constellation {
@@ -138,8 +77,6 @@ impl Constellation {
             sma,
             ecc,
             pos: None,
-            vel: None,
-            acc: None,
         })
     }
 
@@ -151,141 +88,181 @@ impl Constellation {
         phasing: OneOrMany<Float>,
         shell_raan_offset: bool,) -> PyResult<Self> {
             
-            let lengths = [
-                nr_sats.len(), nr_sats_plane.len(),
-                incl.len(), sma.len(), phasing.len(),
-                ];
-                
-                let num_shells = lengths.into_iter().flatten().max().unwrap_or(1);
-                
-                if lengths.into_iter().flatten().any(|len| len != num_shells) {
-                    return Err(PyValueError::new_err(
-                        "All list arguments must have the same length (number of shells).",
-                    ));
-                }
-                
-                let total_sats: usize = (0..num_shells).map(|s| nr_sats.get(s)).sum();
-                let add_shell = |target: &mut Self, s: usize | {
-                    let s_nr_sats = nr_sats.get(s);
-                    let s_nr_sats_plane = nr_sats_plane.get(s);
-                    let nr_planes = s_nr_sats / s_nr_sats_plane;
-                    
-                    let scale = (s as Float) * (2.0 * PI) / (num_shells as Float); 
-                    let base_raan = if shell_raan_offset {
-                        scale / (nr_planes as Float)
-                    } else {
-                        0.0
-                    };
-                    let base_phase = scale / (s_nr_sats_plane as Float);
-                    
-                    target.append_circular_shell(
-                        s_nr_sats,
-                        s_nr_sats_plane,
-                        incl.get(s),
-                        sma.get(s),
-                        phasing.get(s),
-                        base_raan,
-                        base_phase,
-                        Some(format!("S{:02}", s + 1)),
-                    );
-                };
-                
-                let mut c = Self::init(total_sats);
-                if num_shells > 1 && total_sats >= PARALLEL_THRESHOLD {
-                    let shells: Vec<Self> = (0..num_shells)
-                    .into_par_iter()
-                    .map(|s| {
-                        let mut shell_c = Self::init(nr_sats.get(s));
-                        add_shell(&mut shell_c, s);
-                        shell_c
-                    })
-                    .collect();
-                    
-                    for shell in shells {
-                        c.extend(shell);
-                    }
-                } else {
-                    for s in 0..num_shells {
-                        add_shell(&mut c, s);
-                    }
-                }
-                
-                Ok(c)
-            }
-
-            #[staticmethod]
-            pub fn from_single_shell(
-                nr_sats: usize, nr_sats_plane: usize,
-                incl: Float, sma: Float, phasing: Float,
-                ) -> PyResult<Self> {
+        let lengths = [
+            nr_sats.len(), nr_sats_plane.len(),
+            incl.len(), sma.len(), phasing.len(),
+        ];
+            
+        let num_shells = lengths.into_iter().flatten().max().unwrap_or(1);
         
-                let mut c = Self::init(nr_sats);
-                c.append_circular_shell(
-                    nr_sats, nr_sats_plane, 
-                    incl, sma, phasing, 0.0, 0.0, None
-                );
+        if lengths.into_iter().flatten().any(|len| len != num_shells) {
+            return Err(PyValueError::new_err(
+                "All list arguments must have the same length (number of shells).",
+            ));
+        }
         
-                Ok(c)
+        let total_sats: usize = (0..num_shells).map(|s| nr_sats.get(s)).sum();
+        let add_shell = |target: &mut Self, s: usize | {
+            let s_nr_sats = nr_sats.get(s);
+            let s_nr_sats_plane = nr_sats_plane.get(s);
+            let nr_planes = s_nr_sats / s_nr_sats_plane;
+            
+            let scale = (s as Float) * (2.0 * PI) / (num_shells as Float); 
+            let base_raan = if shell_raan_offset {
+                scale / (nr_planes as Float)
+            } else {
+                0.0
+            };
+            let base_phase = scale / (s_nr_sats_plane as Float);
+            
+            target.append_circular_shell(
+                s_nr_sats,
+                s_nr_sats_plane,
+                incl.get(s),
+                sma.get(s),
+                phasing.get(s),
+                base_raan,
+                base_phase,
+                Some(format!("S{:02}", s + 1)),
+            );
+        };
+        
+        let mut c = Self::init(total_sats);
+        if num_shells > 1 && total_sats >= PARALLEL_THRESHOLD {
+            let shells: Vec<Self> = (0..num_shells)
+            .into_par_iter()
+            .map(|s| {
+                let mut shell_c = Self::init(nr_sats.get(s));
+                add_shell(&mut shell_c, s);
+                shell_c
+            })
+            .collect();
+            
+            for shell in shells {
+                c.extend(shell);
             }
+        } else {
+            for s in 0..num_shells {
+                add_shell(&mut c, s);
+            }
+        }
+            
+        Ok(c)
+    }
 
-    // Whole part here can be parallelised i believe
+    #[staticmethod]
+    pub fn from_single_shell(
+        nr_sats: usize, nr_sats_plane: usize,
+        incl: Float, sma: Float, phasing: Float,
+        ) -> PyResult<Self> {
+
+        let mut c = Self::init(nr_sats);
+        c.append_circular_shell(
+            nr_sats, nr_sats_plane, 
+            incl, sma, phasing, 0.0, 0.0, None
+        );
+
+        Ok(c)
+    }
+    
     pub fn init_states(&mut self, harmonic_order: usize) -> PyResult<()>  {
         if harmonic_order >= JN.len() {
             return Err(PyValueError::new_err(
                 "harmonic_order must be within Jn bounds",
             ));
         }
-        let (pos, vel) = self.compute_states();
-
-        // compute acceleration from earth's gravity
-        let acc: State = if pos.len() >= PARALLEL_THRESHOLD {
-            pos.par_iter()
-                .map(|&[x, y, z]| earth_induced_acceleration(x, y, z, harmonic_order))
-                .collect()
-        } else {
-            pos.iter()
-                .map(|&[x, y, z]| earth_induced_acceleration(x, y, z, harmonic_order))
-                .collect()
-        };
+        let pos = self.compute_states();
 
         self.pos = Some(pos);
-        self.vel = Some(vel);
-        self.acc = Some(acc);
 
         Ok(())
     }
 
-    pub fn compute_states(&self) -> (State, State) {
+
+    #[pyo3(signature=(tmax, dt, bessel_order=10))]
+    pub fn propagate(&mut self, tmax: Float, dt: Float, bessel_order: usize) -> PyResult<PyDataFrame> { 
+        if dt <= 0.0 || tmax < 0.0 {
+            return Err(PyValueError::new_err("tmax must be >= 0 and dt must be > 0"));
+        }
+
+        let n = self.sat_id.len();
+        let steps = (tmax / dt).floor() as usize;
+        let remainder = tmax - (steps as Float) * dt;
+        let has_rem = remainder > 1e-9;
+        let total_steps = steps + usize::from(has_rem);
+        let total_rows = n * total_steps;
+
+        let mut buf = Constellation::preallocate(total_rows);
+        let mut t: Float = 0.0;
+
+        for _ in 0..steps {
+            t += dt;
+            self.kepler_step(dt, bessel_order, false);
+            let pos = self.compute_states();
+
+            buf.time.extend(std::iter::repeat_n(t as f32, n));
+            for i in 0..n {
+                buf.x.push(pos[i][0] as f32);
+                buf.y.push(pos[i][1] as f32);
+                buf.z.push(pos[i][2] as f32);
+            }
+        }
+        if has_rem {
+            t += remainder;
+            self.kepler_step(remainder, bessel_order, false);
+            let pos = self.compute_states();
+
+            buf.time.extend(std::iter::repeat_n(t as f32, n));
+            for i in 0..n {
+                buf.x.push(pos[i][0] as f32);
+                buf.y.push(pos[i][1] as f32);
+                buf.z.push(pos[i][2] as f32);
+            }
+        }
+
+        let sat_indices: Vec<u32> = (0..n as u32).collect();
+        for _ in 0..total_steps {
+            buf.sat_idx.extend_from_slice(&sat_indices);
+        }
+        
+        let df = buf.into_dataframe(&self.sat_id)?;
+
+        let pos = self.compute_states();
+        self.pos = Some(pos);
+
+        Ok(PyDataFrame(df))
+    }
+
+
+    pub fn compute_states(&self) -> State {
         let n = self.sat_id.len();
         let mut pos = State::init(n);
-        let mut vel = State::init(n);
 
-        for i in 0..n {
+        let calc_sat = |(i, po): (usize, &mut [Float; 3]) |
+        {
             let nu = self.phase[i];
             let p  = self.sma[i] * (1.0 - self.ecc[i].powi(2));
             let r  = p / (1.0 + self.ecc[i] * nu.cos());
-            let h = (EARTH_MU_SI / p).sqrt();
 
             let xp = r * nu.cos();
             let yp = r * nu.sin();
 
-            let vxp = -h * nu.sin();
-            let vyp = h * (self.ecc[i] + nu.cos());
+            *po = State::to_eci(xp, yp, self.raan[i], self.argp[i], self.incl[i]);
+        };
 
-            // rotation is the same for pos and vel
-            pos.to_eci(
-                i,
-                xp, yp, 
-                self.raan[i], self.argp[i], self.incl[i]
-            );
-            vel.to_eci(
-                i,
-                vxp, vyp,
-                self.raan[i], self.argp[i], self.incl[i]
-            )
+        if n >= PARALLEL_THRESHOLD {
+            pos.par_iter_mut()
+                .enumerate()
+                .for_each(calc_sat)
+        }
+        else {
+            pos.val
+            .iter_mut()
+            .enumerate()
+            .for_each(calc_sat);
         }
 
-        (pos, vel)
+        pos
     }
 
 
@@ -309,10 +286,6 @@ impl Constellation {
     
 }
 
-
-/*
-Apparently necessary for module-level exposure??
-*/
 #[pyfunction]
 #[pyo3(signature = (nr_sats, nr_sats_plane, incl, sma, phasing = OneOrMany::Single(1.0), shell_raan_offset = false))]
 pub fn from_multiple_shells(
@@ -357,8 +330,6 @@ impl Constellation {
             sma: Vec::with_capacity(nr_sats),
             ecc: Vec::with_capacity(nr_sats),
             pos: None,
-            vel: None,
-            acc: None,
         }
     }
 
@@ -411,8 +382,6 @@ impl Constellation {
         self.ecc.push(ecc);
 
         self.pos = None;
-        self.vel = None;
-        self.acc = None;
     }
 
     fn extend(&mut self, other: Self) {
@@ -425,7 +394,5 @@ impl Constellation {
         self.ecc.extend(other.ecc);
 
         self.pos = None;
-        self.vel = None;
-        self.acc = None;
     }
 }
