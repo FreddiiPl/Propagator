@@ -137,30 +137,43 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
     };
     let initial_pts: Vec<[Float; 3]> = pos_m;
 
-    let shell1_sz  = nr_sats[0];
-    let shell2_sz  = nr_sats[1];
-    let shell3_sz  = nr_sats[2];
     let total_sats = initial_pts.len();
 
-    let s1 = shell1_sz;
-    let s2 = s1 + shell2_sz;
+    const SHELL_COLORS: [Srgba; 6] = [
+        Srgba::new(0, 245, 212, 255),   // Cyan (Shell 1)
+        Srgba::new(254, 228, 64, 255),  // Yellow (Shell 2)
+        Srgba::new(241, 91, 181, 255),  // Pink (Shell 3)
+        Srgba::new(110, 255, 110, 255), // Lime
+        Srgba::new(180, 120, 255, 255), // Violet
+        Srgba::new(255, 255, 255, 255), // White
+    ];
 
-    let mut shell1 = Gm::new(
-        InstancedMesh::new(&context, &build_instances(&initial_pts[..s1], 35.0), &CpuMesh::sphere(8)),
-        ColorMaterial { color: Srgba::new(0, 245, 212, 255), ..Default::default() },
-    );
-    let mut shell2 = Gm::new(
-        InstancedMesh::new(&context, &build_instances(&initial_pts[s1..s2], 35.0), &CpuMesh::sphere(8)),
-        ColorMaterial { color: Srgba::new(254, 228, 64, 255), ..Default::default() },
-    );
-    let mut shell3 = Gm::new(
-        InstancedMesh::new(&context, &build_instances(&initial_pts[s2..], 35.0), &CpuMesh::sphere(8)),
-        ColorMaterial { color: Srgba::new(241, 91, 181, 255), ..Default::default() },
-    );
-    
-    let mut show_shell1 = true;
-    let mut show_shell2 = true;
-    let mut show_shell3 = true;
+    let mut ranges = Vec::with_capacity(nr_sats.len());
+    let mut offset = 0;
+    for &count in nr_sats {
+        ranges.push(offset..offset + count);
+        offset += count;
+    }
+
+    let mut shells: Vec<Gm<InstancedMesh, ColorMaterial>> = ranges
+        .iter()
+        .enumerate()
+        .map(|(idx, range)| {
+            Gm::new(
+                InstancedMesh::new(
+                    &context,
+                    &build_instances(&initial_pts[range.clone()], 35.0),
+                    &CpuMesh::sphere(8),
+                ),
+                ColorMaterial {
+                    color: SHELL_COLORS[idx % SHELL_COLORS.len()],
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+
+    let mut show_shells = vec![true; nr_sats.len()];
 
     let mut sim_minutes: f64 = 0.0;
     let mut prev_minutes: f64 = 0.0;
@@ -206,39 +219,36 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
     };
 
     let update_sat_meshes = move |pts: &[[Float; 3]],
-                             show_marker: bool,
-                             show_shells: [bool; 3],
-                             gs_eci: Vec3,
-                             sin_min_el: f32,
-                             shell1: &mut Gm<InstancedMesh, ColorMaterial>,
-                             shell2: &mut Gm<InstancedMesh, ColorMaterial>,
-                             shell3: &mut Gm<InstancedMesh, ColorMaterial>,
-                             visible_sats: &mut Gm<InstancedMesh, ColorMaterial>| {
-        let mut vis_pts = Vec::new();
-        let ranges = [0..s1, s1..s2, s2..pts.len()];
-        let mut normal_pts = [Vec::new(), Vec::new(), Vec::new()];
+                              show_marker: bool,
+                              show_shells: &[bool],
+                              gs_eci: Vec3,
+                              sin_min_el: f32,
+                              shells: &mut [Gm<InstancedMesh, ColorMaterial>],
+                              visible_sats: &mut Gm<InstancedMesh, ColorMaterial>| {
+    let mut vis_pts = Vec::new();
+    let mut normal_pts: Vec<Vec<[Float; 3]>> = vec![Vec::new(); shells.len()];
 
-        for (shell_idx, range) in ranges.into_iter().enumerate() {
-            if !show_shells[shell_idx] {
-                continue;
-            }
-            for &p in &pts[range] {
-                if show_marker && is_visible(gs_eci, p, sin_min_el) {
-                    vis_pts.push(p);
-                } else {
-                    normal_pts[shell_idx].push(p);
-                }
+    for (shell_idx, range) in ranges.iter().enumerate() {
+        if !show_shells[shell_idx] {
+            continue;
+        }
+        for &p in &pts[range.clone()] {
+            if show_marker && is_visible(gs_eci, p, sin_min_el) {
+                vis_pts.push(p);
+            } else {
+                normal_pts[shell_idx].push(p);
             }
         }
+    }
 
-        shell1.set_instances(&build_instances(&normal_pts[0], 35.0));
-        shell2.set_instances(&build_instances(&normal_pts[1], 35.0));
-        shell3.set_instances(&build_instances(&normal_pts[2], 35.0));
-        visible_sats.set_instances(&build_instances(&vis_pts, 45.0));
+    for (shell_idx, shell_mesh) in shells.iter_mut().enumerate() {
+        shell_mesh.set_instances(&build_instances(&normal_pts[shell_idx], 35.0));
+    }
+    visible_sats.set_instances(&build_instances(&vis_pts, 45.0));
     };
 
     let mut stepped = base_constellation.clone();
-
+    let shell_counts = nr_sats.to_vec();
     window.render_loop(move | mut frame_input| {
         if frame_input.elapsed_time > 0.0 {
             let instant_fps = 1000.0 / frame_input.elapsed_time;
@@ -259,9 +269,9 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                         ui.separator();
                         ui.label(format!("FPS: {:.0}", smoothed_fps));
                     });
-                    ui.checkbox(&mut show_shell1, format!("Shell 1 ({})", shell1_sz));
-                    ui.checkbox(&mut show_shell2, format!("Shell 2 ({})", shell2_sz));
-                    ui.checkbox(&mut show_shell3, format!("Shell 3 ({})", shell3_sz));
+                    for (i, show) in show_shells.iter_mut().enumerate() {
+                        ui.checkbox(show, format!("Shell {} ({})", i + 1, shell_counts[i]));
+                    }
 
                     ui.separator();
                     ui.add(
@@ -284,12 +294,10 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                             update_sat_meshes(
                                 &initial_pts,
                                 show_marker,
-                                [show_shell1, show_shell2, show_shell3],
+                                &show_shells,
                                 gs_eci,
                                 min_elevation_deg.to_radians().sin(),
-                                &mut shell1,
-                                &mut shell2,
-                                &mut shell3,
+                                &mut shells,
                                 &mut visible_sats,
                             );
                         }
@@ -326,12 +334,10 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                             update_sat_meshes(
                                 pts,
                                 show_marker,
-                                [show_shell1, show_shell2, show_shell3],
+                                &show_shells,
                                 gs_eci,
                                 min_elevation_deg.to_radians().sin(),
-                                &mut shell1,
-                                &mut shell2,
-                                &mut shell3,
+                                &mut shells,
                                 &mut visible_sats,
                             );
                         }
@@ -350,12 +356,10 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
                             update_sat_meshes(
                                 pts,
                                 show_marker,
-                                [show_shell1, show_shell2, show_shell3],
+                                &show_shells,
                                 gs_eci,
                                 min_elevation_deg.to_radians().sin(),
-                                &mut shell1,
-                                &mut shell2,
-                                &mut shell3,
+                                &mut shells,
                                 &mut visible_sats,
                             );
                             }
@@ -375,10 +379,6 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
             stepped.kepler_step((delta_min * 60.0) as Float, 10, true);
             let pts = stepped.pos.as_deref().unwrap();
 
-            // shell1.set_instances(&build_instances(&pts[..s1], 35.0));
-            // shell2.set_instances(&build_instances(&pts[s1..s2], 35.0));
-            // shell3.set_instances(&build_instances(&pts[s2..], 35.0));
-
             let sim_seconds = (sim_minutes * 60.0) as f32;
             let angle = Rad((EARTH_ROT_VEL_RAD_S as f32) * sim_seconds);
             earth.set_transformation(Mat4::from_angle_z(angle));
@@ -387,12 +387,10 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
             update_sat_meshes(
                 pts,
                 show_marker,
-                [show_shell1, show_shell2, show_shell3],
+                &show_shells,
                 gs_eci,
                 min_elevation_deg.to_radians().sin(),
-                &mut shell1,
-                &mut shell2,
-                &mut shell3,
+                &mut shells,
                 &mut visible_sats,
             );
 
@@ -428,9 +426,11 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
             objects.push(&visible_sats);
 
         }
-        if show_shell1 { objects.push(&shell1); }
-        if show_shell2 { objects.push(&shell2); }
-        if show_shell3 { objects.push(&shell3); }
+        for (shell, &show) in shells.iter().zip(&show_shells) {
+            if show {
+                objects.push(shell);
+            }
+        }
 
         frame_input
             .screen()
