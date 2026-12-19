@@ -37,7 +37,11 @@ pub const JN: [Float; 8] = [J1, J2, J3, J4, J5, J6, J7, J8];
 
 /// Threshold for parellelisation
 pub const PARALLEL_THRESHOLD: usize = 5_000;
+pub const MAX_ITER: usize = 50;
 
 /// For avoiding division by zero
 pub const EPS: Float = Float::EPSILON;
+
+// Earth rotational velocity
+pub const EARTH_ROT_VEL_RAD_S: Float = 0.000072921;
 
