@@ -180,7 +180,7 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
     let mut is_playing = false;
     let mut time_warp: f64 = 60.0;
     let mut smoothed_fps: f64 = 60.0;
-    let tot_time_min: f64 = 1440.0;
+    let tot_time_min: f64 = 129_600.0;
 
     // Ground station test
     let mut lat_deg: f32 = 59.33;
@@ -376,7 +376,8 @@ pub fn constellation_snapshot(base_constellation: Constellation, nr_sats: &[usiz
 
         let delta_min = sim_minutes - prev_minutes;
         if delta_min.abs() > 1e-6 {
-            stepped.kepler_step((delta_min * 60.0) as Float, 10, true);
+            // stepped.kepler_step((delta_min * 60.0) as Float, 10, true);
+            stepped.kepler_step_with_j2_perturbation((delta_min * 60.0) as Float, 10, true);
             let pts = stepped.pos.as_deref().unwrap();
 
             let sim_seconds = (sim_minutes * 60.0) as f32;
