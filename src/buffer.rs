@@ -15,7 +15,7 @@ pub struct StateBuffer {
 }
 
 
-impl<'a> StateBuffer {
+impl StateBuffer {
     pub fn into_dataframe(self, sat_ids: &[String]) -> PyResult<DataFrame> {
         let height = self.time.len();
 
