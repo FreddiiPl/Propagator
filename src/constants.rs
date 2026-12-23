@@ -5,6 +5,7 @@ pub type Float = f64;
 
 /// pi based on float
 pub const PI: Float = std::f64::consts::PI as Float;
+pub const TAU: Float = std::f64::consts::TAU as Float;
 
 /// Earth's mean equatorial radius (WGS84)
 pub const R_EARTH_KM: Float = 6_378.1370;
@@ -44,4 +45,3 @@ pub const EPS: Float = Float::EPSILON;
 
 // Earth rotational velocity
 pub const EARTH_ROT_VEL_RAD_S: Float = 0.000072921;
-
