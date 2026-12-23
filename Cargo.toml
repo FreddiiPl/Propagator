@@ -9,7 +9,7 @@ name = "propagator"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.29", features = ["extension-module"] }
+pyo3 = { version = "0.29", features = ["extension-module", "multiple-pymethods"] }
 pyo3-polars = "0.28"
 polars = { version = "0.55", features = ["lazy", "dtype-categorical"] }
 GSL = "7.0.0"
