@@ -1,11 +1,8 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use crate::constants::{Float, PI, PARALLEL_THRESHOLD, JN, R_EARTH_M};
-use crate::graphics::{constellation_snapshot};
+use crate::constants::{Float, PI, PARALLEL_THRESHOLD, R_EARTH_M};
 use rayon::prelude::*;
-use crate::kepler::Kepler;
 use crate::state::State;
-use pyo3_polars::PyDataFrame;
 
 
 #[derive(FromPyObject, Clone)]
@@ -24,6 +21,10 @@ pub struct Constellation {
     pub(crate) phase: Vec<Float>,
     pub(crate) sma: Vec<Float>,
     pub(crate) ecc: Vec<Float>,
+
+    pub(crate) dot_o: Option<Vec<Float>>,
+    pub(crate) dot_w: Option<Vec<Float>>,
+    pub(crate) dot_m: Option<Vec<Float>>,
 
     pub(crate) pos: Option<State>,
 }
@@ -76,12 +77,15 @@ impl Constellation {
             phase,
             sma,
             ecc,
+            dot_o: None,
+            dot_w: None,
+            dot_m: None,
             pos: None,
         })
     }
 
+
     #[staticmethod]
-    #[pyo3(signature = (nr_sats, nr_sats_plane, incl, sma, phasing = OneOrMany::Single(1.0), shell_raan_offset = false))]
     pub fn from_multiple_shells(
         nr_sats: OneOrMany<usize>, nr_sats_plane: OneOrMany<usize>,
         incl: OneOrMany<Float>, sma: OneOrMany<Float>,
@@ -164,126 +168,6 @@ impl Constellation {
 
         Ok(c)
     }
-    
-    pub fn init_states(&mut self, harmonic_order: usize) -> PyResult<()>  {
-        if harmonic_order >= JN.len() {
-            return Err(PyValueError::new_err(
-                "harmonic_order must be within Jn bounds",
-            ));
-        }
-        let pos = self.compute_states();
-
-        self.pos = Some(pos);
-
-        Ok(())
-    }
-
-
-    #[pyo3(signature=(tmax, dt, bessel_order=10))]
-    pub fn propagate(&mut self, tmax: Float, dt: Float, bessel_order: usize) -> PyResult<PyDataFrame> { 
-        if dt <= 0.0 || tmax < 0.0 {
-            return Err(PyValueError::new_err("tmax must be >= 0 and dt must be > 0"));
-        }
-
-        let n = self.sat_id.len();
-        let steps = (tmax / dt).floor() as usize;
-        let remainder = tmax - (steps as Float) * dt;
-        let has_rem = remainder > 1e-9;
-        let total_steps = steps + usize::from(has_rem);
-        let total_rows = n * total_steps;
-
-        let mut buf = Constellation::preallocate(total_rows);
-        let mut t: Float = 0.0;
-
-        for _ in 0..steps {
-            t += dt;
-            self.kepler_step(dt, bessel_order, false);
-            let pos = self.compute_states();
-
-            buf.time.extend(std::iter::repeat_n(t as f32, n));
-            for i in 0..n {
-                buf.x.push(pos[i][0] as f32);
-                buf.y.push(pos[i][1] as f32);
-                buf.z.push(pos[i][2] as f32);
-            }
-        }
-        if has_rem {
-            t += remainder;
-            self.kepler_step(remainder, bessel_order, false);
-            let pos = self.compute_states();
-
-            buf.time.extend(std::iter::repeat_n(t as f32, n));
-            for i in 0..n {
-                buf.x.push(pos[i][0] as f32);
-                buf.y.push(pos[i][1] as f32);
-                buf.z.push(pos[i][2] as f32);
-            }
-        }
-
-        let sat_indices: Vec<u32> = (0..n as u32).collect();
-        for _ in 0..total_steps {
-            buf.sat_idx.extend_from_slice(&sat_indices);
-        }
-        
-        let df = buf.into_dataframe(&self.sat_id)?;
-
-        let pos = self.compute_states();
-        self.pos = Some(pos);
-
-        Ok(PyDataFrame(df))
-    }
-
-
-    pub fn compute_states(&self) -> State {
-        let n = self.sat_id.len();
-        let mut pos = State::init(n);
-
-        let calc_sat = |(i, po): (usize, &mut [Float; 3]) |
-        {
-            let nu = self.phase[i];
-            let p  = self.sma[i] * (1.0 - self.ecc[i].powi(2));
-            let r  = p / (1.0 + self.ecc[i] * nu.cos());
-
-            let xp = r * nu.cos();
-            let yp = r * nu.sin();
-
-            *po = State::to_eci(xp, yp, self.raan[i], self.argp[i], self.incl[i]);
-        };
-
-        if n >= PARALLEL_THRESHOLD {
-            pos.par_iter_mut()
-                .enumerate()
-                .for_each(calc_sat)
-        }
-        else {
-            pos.val
-            .iter_mut()
-            .enumerate()
-            .for_each(calc_sat);
-        }
-
-        pos
-    }
-
-
-    pub fn render(&self) {
-        let mut shell_counts: Vec<usize> = Vec::new();
-        let mut i = 0;
-        while i < self.sma.len() {
-            let mut count = 1;
-            while i + count < self.sma.len()
-                && (self.sma[i + count] - self.sma[i]).abs() < 1.0
-                && (self.incl[i + count] - self.incl[i]).abs() < 1e-4
-            {
-                count += 1;
-            }
-            shell_counts.push(count);
-            i += count;
-        }
-        constellation_snapshot(self.clone(), &shell_counts);
-    }
-
-    
 }
 
 #[pyfunction]
@@ -329,6 +213,9 @@ impl Constellation {
             phase: Vec::with_capacity(nr_sats),
             sma: Vec::with_capacity(nr_sats),
             ecc: Vec::with_capacity(nr_sats),
+            dot_o: None,
+            dot_w: None,
+            dot_m: None,
             pos: None,
         }
     }
@@ -380,7 +267,10 @@ impl Constellation {
         self.phase.push(phase);
         self.sma.push(sma);
         self.ecc.push(ecc);
-
+        
+        self.dot_o = None;
+        self.dot_w = None;
+        self.dot_m = None;
         self.pos = None;
     }
 
@@ -393,6 +283,9 @@ impl Constellation {
         self.sma.extend(other.sma);
         self.ecc.extend(other.ecc);
 
+        self.dot_o = None;
+        self.dot_w = None;
+        self.dot_m = None;
         self.pos = None;
     }
 }
