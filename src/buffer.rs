@@ -7,6 +7,8 @@ use pyo3::prelude::*;
 pub struct StateBuffer {
     pub time: Vec<f32>,
     pub sat_idx: Vec<u32>,
+    pub raan: Vec<f32>,
+    pub argp: Vec<f32>,
     pub x: Vec<f32>,
     pub y: Vec<f32>,
     pub z: Vec<f32>,
@@ -46,6 +48,8 @@ impl<'a> StateBuffer {
             vec![
             Column::new("time".into(), self.time),
             sat_series.into_column(),
+            Column::new("raan".into(), self.raan),
+            Column::new("argp".into(), self.argp),
             Column::new("x".into(), self.x),
             Column::new("y".into(), self.y),
             Column::new("z".into(), self.z),
@@ -60,11 +64,11 @@ impl Constellation {
         StateBuffer {
             time: Vec::with_capacity(total_rows),
             sat_idx: Vec::with_capacity(total_rows),
+            raan: Vec::with_capacity(total_rows),
+            argp: Vec::with_capacity(total_rows),
             x: Vec::with_capacity(total_rows),
             y: Vec::with_capacity(total_rows),
             z: Vec::with_capacity(total_rows),
         }
     }
 }
-
-
