@@ -2,8 +2,8 @@ use pyo3::prelude::*;
 
 pub mod constants;
 pub mod constellation;
+pub mod propagation;
 pub mod graphics;
-pub mod gravity;
 pub mod kepler;
 pub mod state;
 pub mod buffer;
@@ -46,4 +46,5 @@ mod propagator {
         Ok(())
     }
 }
+
 
